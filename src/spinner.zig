@@ -277,6 +277,13 @@ fn closePipe(pipe_fds: [2]c_int) void {
     _ = close(pipe_fds[1]);
 }
 
+fn pipePollFds(state: PollState) [2]std.posix.pollfd {
+    return .{
+        .{ .fd = state.out_pipe[0], .events = std.posix.POLL.IN, .revents = 0 },
+        .{ .fd = state.err_pipe[0], .events = std.posix.POLL.IN, .revents = 0 },
+    };
+}
+
 fn animateSpawn(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -292,11 +299,13 @@ fn animateSpawn(
     selectColor();
     g_palette_index = 0;
 
-    var argv_z = try allocator.alloc(?[*:0]const u8, argv.len + 1);
-    for (argv, 0..) |arg, i| argv_z[i] = (try allocator.dupeZ(u8, arg)).ptr;
-    argv_z[argv.len] = null;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
 
-    const cwd_z = try allocator.dupeZ(u8, cwd);
+    const argv_z = try arena.allocator().allocSentinel(?[*:0]const u8, argv.len, null);
+    for (argv, argv_z) |arg, *slot| slot.* = (try arena.allocator().dupeSentinel(u8, arg, 0)).ptr;
+
+    const cwd_z = try arena.allocator().dupeSentinel(u8, cwd, 0);
 
     var out_pipe: [2]c_int = undefined;
     var err_pipe: [2]c_int = undefined;
@@ -322,8 +331,11 @@ fn animateSpawn(
         _ = dup2(out_pipe[1], 1);
         _ = dup2(err_pipe[1], 2);
         if (devnull >= 0) _ = dup2(devnull, 0);
+        if (out_pipe[1] > 2) _ = close(out_pipe[1]);
+        if (err_pipe[1] > 2) _ = close(err_pipe[1]);
+        if (devnull > 2) _ = close(devnull);
         _ = chdir(cwd_z.ptr);
-        _ = execvp(argv_z[0].?, @ptrCast(argv_z.ptr));
+        _ = execvp(argv_z[0].?, argv_z.ptr);
         _exit(127);
     }
 
@@ -341,23 +353,11 @@ fn animateSpawn(
         _ = close(state.err_pipe[0]);
     }
 
-    var colored: [frames.len][]const u8 = undefined;
-    var frames_ok = true;
-    defer if (frames_ok) {
-        for (&colored) |frame| allocator.free(frame);
-    };
-    for (frames, 0..) |frame, i| {
-        colored[i] = ansi.cyan(allocator, frame) catch {
-            frames_ok = false;
-            break;
-        };
-    }
-
     stdoutPrint(io, "\x1b[?25l", .{}) catch {}; // hide cursor
 
-    var out_buf: std.ArrayListUnmanaged(u8) = .empty;
+    var out_buf: std.ArrayList(u8) = .empty;
     errdefer out_buf.deinit(allocator);
-    var err_buf: std.ArrayListUnmanaged(u8) = .empty;
+    var err_buf: std.ArrayList(u8) = .empty;
     errdefer err_buf.deinit(allocator);
 
     var wstatus: c_int = 0;
@@ -372,43 +372,28 @@ fn animateSpawn(
             break;
         }
 
-        drawFrame(io, colored, &frames_ok, label, prefix, &rendered, &frame_index, start_ms);
+        drawFrame(io, label, prefix, &rendered, &frame_index, start_ms);
 
-        var pollfds = [_]std.posix.pollfd{
-            .{ .fd = state.out_pipe[0], .events = std.posix.POLL.IN, .revents = 0 },
-            .{ .fd = state.err_pipe[0], .events = std.posix.POLL.IN, .revents = 0 },
-        };
-        const n = std.posix.poll(&pollfds, 0) catch 0;
-        if (n > 0) {
-            if ((pollfds[0].revents & std.posix.POLL.IN) != 0) {
-                _ = drainFd(state.out_pipe[0], allocator, &out_buf);
-            }
-            if ((pollfds[1].revents & std.posix.POLL.IN) != 0) {
-                _ = drainFd(state.err_pipe[0], allocator, &err_buf);
-            }
+        var chunks: usize = 0;
+        while (chunks < 64) : (chunks += 1) {
+            var pollfds = pipePollFds(state);
+            if ((std.posix.poll(&pollfds, 0) catch 0) == 0) break;
+
+            var progressed = false;
+            if (pollfds[0].revents != 0 and drainFd(state.out_pipe[0], allocator, &out_buf)) progressed = true;
+            if (pollfds[1].revents != 0 and drainFd(state.err_pipe[0], allocator, &err_buf)) progressed = true;
+            if (!progressed) break;
         }
 
         sleepTick();
     }
 
-    var out_dead = false;
-    var err_dead = false;
-    while (!out_dead or !err_dead) {
-        var pollfds = [_]std.posix.pollfd{
-            .{ .fd = if (out_dead) -1 else state.out_pipe[0], .events = std.posix.POLL.IN, .revents = 0 },
-            .{ .fd = if (err_dead) -1 else state.err_pipe[0], .events = std.posix.POLL.IN, .revents = 0 },
-        };
-        const live_count: usize = @as(usize, if (out_dead) 0 else 1) + @as(usize, if (err_dead) 0 else 1);
-        if (live_count == 0) break;
-
-        const n = std.posix.poll(pollfds[0..live_count], 50) catch 0;
-        if (n == 0) continue;
-
-        if (!out_dead and (pollfds[0].revents & (std.posix.POLL.IN | std.posix.POLL.HUP | std.posix.POLL.ERR)) != 0) {
-            if (!drainFd(state.out_pipe[0], allocator, &out_buf)) out_dead = true;
-        }
-        if (!err_dead and (pollfds[1].revents & (std.posix.POLL.IN | std.posix.POLL.HUP | std.posix.POLL.ERR)) != 0) {
-            if (!drainFd(state.err_pipe[0], allocator, &err_buf)) err_dead = true;
+    var pollfds = pipePollFds(state);
+    const bufs = [_]*std.ArrayList(u8){ &out_buf, &err_buf };
+    while (pollfds[0].fd >= 0 or pollfds[1].fd >= 0) {
+        if ((std.posix.poll(&pollfds, 50) catch 0) == 0) continue;
+        for (&pollfds, bufs) |*p, buf| {
+            if (p.revents != 0 and !drainFd(p.fd, allocator, buf)) p.fd = -1;
         }
     }
 
@@ -420,12 +405,15 @@ fn animateSpawn(
     const term: @FieldType(std.process.RunResult, "term") = if (wifExited(wstatus))
         .{ .exited = wexitStatus(wstatus) }
     else if (wifSignaled(wstatus))
-        .{ .signal = @enumFromInt(wtermSig(wstatus)) }
+        .{ .signal = @fromBackingInt(@intCast(wtermSig(wstatus))) }
     else
         .{ .unknown = 0 };
 
+    const stdout_owned = try out_buf.toOwnedSlice(allocator);
+    errdefer allocator.free(stdout_owned);
+
     return .{
-        .stdout = try out_buf.toOwnedSlice(allocator),
+        .stdout = stdout_owned,
         .stderr = try err_buf.toOwnedSlice(allocator),
         .term = term,
         .elapsed_ms = started.durationTo(finished).toMilliseconds(),
@@ -434,18 +422,12 @@ fn animateSpawn(
 
 fn drawFrame(
     io: std.Io,
-    colored: [frames.len][]const u8,
-    frames_ok: *bool,
     label: []const u8,
     prefix: []const u8,
     rendered: *bool,
     frame_index: *usize,
     start_ms: i64,
 ) void {
-    _ = colored;
-    _ = frames_ok;
-    _ = rendered;
-
     const glyphs = g_theme.glyphs;
     const frame = glyphs[frame_index.* % glyphs.len];
 
@@ -474,9 +456,10 @@ fn drawFrame(
     const right = std.fmt.bufPrint(&right_buf, "{d:.1}s", .{elapsed_s}) catch return;
 
     printAlignedLine(io, left, visibleLen(left), right);
+    rendered.* = true;
 }
 
-fn drainFd(fd: c_int, allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8)) bool {
+fn drainFd(fd: c_int, allocator: std.mem.Allocator, buf: *std.ArrayList(u8)) bool {
     var chunk: [4096]u8 = undefined;
     const n = read(fd, &chunk, chunk.len);
     if (n <= 0) return false;
