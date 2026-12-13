@@ -124,23 +124,19 @@ function getTarget(): string {
 }
 
 function loadNativeAddon(): { run: (options: Record<string, unknown>) => boolean } {
-  // 1. Try local dev binary (built by zig build and placed in packages/cli/bin/neostaged.node)
   const localAddonPath = resolve(import.meta.dirname, '..', 'bin', 'neostaged.node')
   try {
     return require(localAddonPath) as { run: (options: Record<string, unknown>) => boolean }
   } catch {
-    // Fall through to npm optionalDependency lookup
-  }
+    const target = getTarget()
+    const packageName = `@neostaged/neostaged-${target}`
 
-  // 2. Resolve platform-specific npm package
-  const target = getTarget()
-  const packageName = `@neostaged/neostaged-${target}`
-
-  try {
-    return require(packageName) as { run: (options: Record<string, unknown>) => boolean }
-  } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err)
-    fail(`Failed to load native binary package (${packageName}): ${reason}`)
+    try {
+      return require(packageName) as { run: (options: Record<string, unknown>) => boolean }
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err)
+      fail(`Failed to load native binary package (${packageName}): ${reason}`)
+    }
   }
 }
 
