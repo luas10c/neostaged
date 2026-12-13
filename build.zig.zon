@@ -1,6 +1,6 @@
 .{
     .name = .neostaged,
-    .version = "0.3.0",
+    .version = "0.3.1",
     .fingerprint = 0x8aee924b75da7a21,
     .paths = .{
         "build.zig",
