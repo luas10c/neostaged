@@ -74,8 +74,7 @@ jobs:
       - name: Publish platform packages
         shell: bash
         run: |
-          for dir in packages/neostaged-*/; do
-            dir="${dir%/}"
+          for dir in ./packages/neostaged-*/; do
             package="$(npm --prefix "$dir" pkg get name | tr -d '"')"
             version="$(npm --prefix "$dir" pkg get version | tr -d '"')"
 
