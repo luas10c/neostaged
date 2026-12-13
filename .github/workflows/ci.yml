@@ -20,16 +20,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Setup Node.js 24.x
+      - name: Setup Node.js 26.x
         uses: actions/setup-node@v7
         with:
-          node-version: 24.x
+          node-version: 26.x
           cache: "npm"
 
-      - name: Setup Zig 0.16.0
+      - name: Setup Zig 0.17.1
         uses: vercel-labs/setup-zig@v1
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - name: Install dependencies
         run: npm ci --omit=optional
