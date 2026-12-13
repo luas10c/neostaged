@@ -1,7 +1,5 @@
 const std = @import("std");
 
-/// When false, all style functions emit the value unchanged. Set once at
-/// startup based on TTY detection / NO_COLOR by the entry point.
 pub var enabled: bool = true;
 
 fn color(allocator: std.mem.Allocator, code: u8, value: []const u8) ![]u8 {

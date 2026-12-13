@@ -13,7 +13,7 @@ pub const TaskState = enum {
 pub const TaskTiming = struct {
     label: []const u8,
     file_count: usize,
-    ms: ?i64, // null => skipped
+    ms: ?i64,
     state: TaskState,
 };
 
@@ -49,8 +49,6 @@ pub const Tracker = struct {
         self.timings.deinit(allocator);
     }
 
-    /// Rail-prefixed timings table: task label, file count, status and duration.
-    /// The rail cap (footer) is printed by the pipeline afterwards.
     pub fn renderTimingsTable(
         self: *Tracker,
         io: std.Io,
@@ -58,7 +56,6 @@ pub const Tracker = struct {
     ) !void {
         if (self.timings.items.len == 0) return;
 
-        // Blank rail line + title.
         if (ansi.enabled) {
             const bar = try ansi.gray(allocator, "\u{2502}");
             defer allocator.free(bar);
@@ -103,7 +100,6 @@ pub const Tracker = struct {
             defer if (status_styled) |s| allocator.free(s);
             const status_txt = status_styled orelse status_raw;
 
-            // Name column.
             const name_col: usize = 30;
             const name_clipped = utf8Truncate(t.label, name_col);
             const name_pad = name_col -| visibleLen(name_clipped);
@@ -132,7 +128,6 @@ pub const Tracker = struct {
     }
 };
 
-/// Column header aligned with the row renderer below.
 fn tableHeader(allocator: std.mem.Allocator) ![]const u8 {
     return std.fmt.allocPrint(allocator, "{s}   {s: <30}  {s: >5}  {s: <9}  {s: >7}", .{
         "\u{2502}", "TASK", "FILES", "STATUS", "DURATION",

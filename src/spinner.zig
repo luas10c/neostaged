@@ -53,7 +53,6 @@ pub const ColorMode = union(enum) {
     rainbow,
 };
 
-/// Default spinner color: #26a1c0 (RGB: 38, 161, 192)
 pub const default_color: RGB = .{ .r = 38, .g = 161, .b = 192 };
 
 pub var g_color_mode: ColorMode = .{ .solid = default_color };
@@ -76,7 +75,6 @@ pub fn parseHexColor(hex: []const u8) ?RGB {
     return .{ .r = r, .g = g, .b = b };
 }
 
-/// Default theme used when NEOSTAGED_SPINNER env var is not specified.
 pub const default_theme_name: []const u8 = "fade";
 
 var g_theme: *const Theme = &themes[0];
@@ -112,7 +110,6 @@ fn selectColor() void {
     g_color_mode = .{ .solid = default_color };
 }
 
-/// Terminal width in columns (falls back to 80 when unavailable).
 pub fn termWidth() usize {
     if (comptime builtin.os.tag == .windows) return 80;
 
@@ -127,7 +124,6 @@ const TIOCGWINSZ: c_ulong = 0x5413;
 
 extern "c" fn ioctl(fd: c_int, request: c_ulong, arg: *anyopaque) c_int;
 
-/// Display columns occupied by `bytes`, skipping ANSI escape sequences.
 pub fn visibleLen(bytes: []const u8) usize {
     var count: usize = 0;
     var i: usize = 0;
@@ -135,12 +131,10 @@ pub fn visibleLen(bytes: []const u8) usize {
         if (bytes[i] == 0x1b) {
             i += 1;
             if (i < bytes.len and bytes[i] == '[') {
-                // CSI sequence: parameters/intermediates then a final byte.
                 i += 1;
                 while (i < bytes.len and bytes[i] >= 0x20 and bytes[i] <= 0x3f) i += 1;
                 if (i < bytes.len and bytes[i] >= 0x40 and bytes[i] <= 0x7e) i += 1;
             } else if (i < bytes.len) {
-                // Two-character escape (e.g. ESC M).
                 i += 1;
             }
             continue;
@@ -152,14 +146,11 @@ pub fn visibleLen(bytes: []const u8) usize {
     return count;
 }
 
-/// Repaints one full line: left content, space padding, right-aligned text.
 pub fn printAlignedLine(io: std.Io, left: []const u8, left_visible: usize, right: []const u8) void {
     const width = termWidth();
     const used = @min(left_visible, width);
     const gap = (width -| used) -| (@min(visibleLen(right) + 2, width));
 
-    // Compose the ENTIRE line into one buffer and emit it through the same
-    // io writer as everything else — mixing channels clobbers file offsets.
     var buf: [1400]u8 = undefined;
     var pos: usize = 0;
 
@@ -353,7 +344,7 @@ fn animateSpawn(
         _ = close(state.err_pipe[0]);
     }
 
-    stdoutPrint(io, "\x1b[?25l", .{}) catch {}; // hide cursor
+    stdoutPrint(io, "\x1b[?25l", .{}) catch {};
 
     var out_buf: std.ArrayList(u8) = .empty;
     errdefer out_buf.deinit(allocator);
@@ -438,7 +429,6 @@ fn drawFrame(
     frame_index.* += 1;
     g_palette_index +%= 1;
 
-    // Live elapsed time on the right edge while the task runs.
     const now_ms = std.Io.Timestamp.now(io, .awake).toMilliseconds();
     const elapsed_s = @as(f64, @floatFromInt(now_ms - start_ms)) / 1000.0;
 

@@ -38,5 +38,5 @@ test "glob brace expansion" {
     try std.testing.expect(glob.match("src/{components,utils}/*.{js,ts}", "src/utils/format.js"));
     try std.testing.expect(!glob.match("src/{components,utils}/*.{js,ts}", "src/views/main.js"));
 
-    try std.testing.expect(glob.match("**/*.{js, ts}", "src/index.ts")); // whitespace handling
+    try std.testing.expect(glob.match("**/*.{js, ts}", "src/index.ts"));
 }

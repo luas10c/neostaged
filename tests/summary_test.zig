@@ -21,7 +21,6 @@ test "recordTiming forces ms to null for skipped tasks" {
     var tracker = summary.Tracker{};
     defer tracker.deinit(std.testing.allocator);
 
-    // Even with a duration supplied, skipped rows must not carry one.
     tracker.recordTiming(std.testing.allocator, "gen", 0, 5, .skipped);
 
     const entry = tracker.timings.items[0];
@@ -52,8 +51,6 @@ test "renderTimingsTable is a no-op without entries" {
     var tracker = summary.Tracker{};
     defer tracker.deinit(std.testing.allocator);
 
-    // Returns before touching any output stream: safe under the build
-    // runner, whose stdout carries its control protocol.
     var threaded_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer threaded_io.deinit();
 

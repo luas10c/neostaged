@@ -10,8 +10,6 @@ pub const State = enum {
     skipped,
 };
 
-/// Result row: "{prefix}{glyph} {icon} {label} · {note}" with the note
-/// rendered inline right after the label.
 pub fn print(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -43,7 +41,6 @@ pub fn print(
         return error.LabelTooLong;
 
     if (ansi.enabled) {
-        // Repaint over the spinner line, then append the note inline.
         stdoutPrint(io, "\r\x1b[2K{s}", .{left}) catch {};
         if (note.len > 0) {
             const sep = try ansi.gray(allocator, " \u{b7} ");

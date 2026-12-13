@@ -31,8 +31,6 @@ pub fn load(
     explicit_path: ?[]const u8,
 ) !LoadedConfig {
     if (explicit_path) |path| {
-        // Relative --config paths are interpreted against the run directory,
-        // not against the process working directory.
         const resolved = if (std.fs.path.isAbsolute(path))
             path
         else blk: {
@@ -52,11 +50,6 @@ pub fn load(
     return searchFrom(io, allocator, start_dir);
 }
 
-/// Returns the path of the nearest config file that exists in `dir` (checked
-/// in priority order), or null when none of the candidates exist. A
-/// package.json only counts when it actually carries a neostaged config.
-/// Existence checks are cheap stats; no config content is parsed except a
-/// package.json that exists (to honour its optional nature).
 pub fn findConfigPathInDir(
     io: std.Io,
     allocator: Allocator,
@@ -78,7 +71,6 @@ pub fn findConfigPathInDir(
             const maybe_loaded = try loadPackageJsonConfig(io, allocator, candidate);
 
             if (maybe_loaded) |loaded| {
-                // Discard the probe result; the caller loads the path again.
                 loaded.parsed.deinit();
                 allocator.free(loaded.path);
                 return candidate;
@@ -209,10 +201,6 @@ fn loadJavascriptFile(io: std.Io, allocator: Allocator, path: []const u8) !std.j
     return json5.parse(body, allocator);
 }
 
-/// Reduces a JS config file down to the raw object-literal body that can be
-/// handed to the JSON5 parser. Understands ESM/CJS export forms, skips any
-/// leading comments and `import` statements (e.g. `defineConfig` imported
-/// from `neostaged/config`) and unwraps `defineConfig({ ... })` calls.
 pub fn javascriptConfigBody(contents: []const u8) ![]const u8 {
     var body = std.mem.trim(u8, contents, " \n\r\t");
     body = skipPrelude(body);
@@ -233,8 +221,6 @@ fn isWhitespace(c: u8) bool {
     return c == ' ' or c == '\n' or c == '\r' or c == '\t';
 }
 
-/// Skips leading whitespace, comments and whole `import ...` statements so
-/// that only the exported value (or whatever follows them) remains.
 fn skipPrelude(body: []const u8) []const u8 {
     var i: usize = 0;
 
@@ -262,10 +248,6 @@ fn skipPrelude(body: []const u8) []const u8 {
 
         if (isRequireDestructureStatement(rest)) {
             const end = skipBalancedStatement(body, i);
-            // Only swallow the declaration when it really pulls from a
-            // module (`const { defineConfig } = require('neostaged/config')`);
-            // plain constants are left alone so their misuse still errors
-            // loudly downstream.
             if (std.mem.indexOf(u8, body[i..end], "require(") == null) break;
             i = end;
             continue;
@@ -294,10 +276,6 @@ fn isRequireDestructureStatement(rest: []const u8) bool {
     return isWhitespace(rest["const".len]);
 }
 
-/// Consumes one top-level declaration, stopping after its terminating `;`
-/// or at the newline that closes it when the semicolon is omitted. Braces,
-/// brackets and parentheses are tracked so multi-line statements
-/// (`import {\n  defineConfig\n} from '...'`) survive.
 fn skipBalancedStatement(body: []const u8, start: usize) usize {
     var i = start;
     var depth: usize = 0;
@@ -339,8 +317,6 @@ fn stripExportPrefix(body: []const u8) ![]const u8 {
     return error.UnsupportedJavascriptConfig;
 }
 
-/// Rewrites `defineConfig( ... )` down to its argument so configs built with
-/// the typed helper from `neostaged/config` parse like plain objects.
 fn unwrapDefineConfig(body: []const u8) []const u8 {
     if (!std.mem.startsWith(u8, body, "defineConfig")) return body;
 

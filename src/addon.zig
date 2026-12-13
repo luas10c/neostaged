@@ -88,10 +88,6 @@ extern fn napi_set_named_property(
     value: napi_value,
 ) c_int;
 
-/// Errors that escape pipeline.run without having been reported to the user
-/// (bad JS options). Everything else is either printed by the pipeline to
-/// stderr or is pointless to report (e.g. broken pipe), so run() resolves to
-/// `false` instead of throwing into JS.
 fn throwsToJs(err: anyerror) bool {
     return switch (err) {
         error.InvalidArguments,
@@ -193,9 +189,6 @@ fn getOptionalBool(env: napi_env, object: napi_value, name: [*c]const u8) !?bool
     return out;
 }
 
-/// Returns an exactly-sized copy of the property string. The extra scratch
-/// buffer is always freed with its full allocation length so that size-class
-/// allocators (e.g. std.heap.smp_allocator) see a matching free.
 fn getOptionalString(env: napi_env, object: napi_value, name: [*c]const u8) !?[]const u8 {
     var value: napi_value = null;
     if (napi_get_named_property(env, object, name, &value) != 0) return null;

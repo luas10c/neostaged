@@ -1,52 +1,45 @@
 const std = @import("std");
 
-/// Sanitize JSON5 input into valid JSON, then parse with std.json.
 pub fn sanitize(input: []const u8, alloc: std.mem.Allocator) ![]u8 {
     var out = std.ArrayListUnmanaged(u8).empty;
     errdefer out.deinit(alloc);
 
     var i: usize = 0;
     while (i < input.len) {
-        // Unicode whitespace (multi-byte): U+00A0, U+2028, U+2029 → space
-        if (matchUtf8(input, i, "\xC2\xA0")) { // NBSP
+        if (matchUtf8(input, i, "\xC2\xA0")) {
             try out.append(alloc, ' ');
             i += 2;
             continue;
         }
-        if (matchUtf8(input, i, "\xE2\x80\xA8") or // LINE SEPARATOR
-            matchUtf8(input, i, "\xE2\x80\xA9")) // PARAGRAPH SEPARATOR
+        if (matchUtf8(input, i, "\xE2\x80\xA8") or
+            matchUtf8(input, i, "\xE2\x80\xA9"))
         {
             try out.append(alloc, ' ');
             i += 3;
             continue;
         }
 
-        // Double-quoted string: copy verbatim but handle \<newline> continuation.
         if (input[i] == '"') {
             i = try emitDoubleString(input, i, &out, alloc);
             continue;
         }
 
-        // Single-quoted string → double-quoted JSON string.
         if (input[i] == '\'') {
             i = try emitSingleString(input, i, &out, alloc);
             continue;
         }
 
-        // Line comment //
         if (input[i] == '/' and i + 1 < input.len and input[i + 1] == '/') {
             while (i < input.len and input[i] != '\n') i += 1;
-            if (i < input.len) i += 1; // consume the newline too
+            if (i < input.len) i += 1;
             continue;
         }
 
-        // Block comment /* */
         if (input[i] == '/' and i + 1 < input.len and input[i + 1] == '*') {
             i = skipBlockComment(input, i);
             continue;
         }
 
-        // Trailing comma before } or ]
         if (input[i] == ',') {
             var j = i + 1;
             j = skipJson5Ignorable(input, j);
@@ -56,7 +49,6 @@ pub fn sanitize(input: []const u8, alloc: std.mem.Allocator) ![]u8 {
             }
         }
 
-        // Unquoted object key: identifier followed by optional whitespace then ':'
         if (isIdentStart(input[i])) {
             if (tryUnquotedKey(input, i)) |key_end| {
                 try out.append(alloc, '"');
@@ -67,11 +59,9 @@ pub fn sanitize(input: []const u8, alloc: std.mem.Allocator) ![]u8 {
             }
         }
 
-        // Numbers: Infinity, NaN, ±Infinity, ±NaN
         if (try matchNumberKeyword(input, i, "Infinity", &out, alloc)) continue;
         if (try matchNumberKeyword(input, i, "NaN", &out, alloc)) continue;
 
-        // +/- prefixed numbers
         if (input[i] == '+' or input[i] == '-') {
             const negative = input[i] == '-';
             const rest = input[i + 1 ..];
@@ -108,13 +98,11 @@ pub fn sanitize(input: []const u8, alloc: std.mem.Allocator) ![]u8 {
                 continue;
             }
 
-            // Bare '+'/'-' outside any number context: keep verbatim.
             try out.append(alloc, input[i]);
             i += 1;
             continue;
         }
 
-        // Hex numbers without sign: 0x...
         if (isHexPrefixAt(input, i)) {
             var j = i + 2;
             while (j < input.len and isHexDigit(input[j])) j += 1;
@@ -123,7 +111,6 @@ pub fn sanitize(input: []const u8, alloc: std.mem.Allocator) ![]u8 {
             continue;
         }
 
-        // Numbers (including leading/trailing dot fixes like .5 → 0.5, 1. → 1.0)
         if (std.ascii.isDigit(input[i]) or
             (input[i] == '.' and i + 1 < input.len and std.ascii.isDigit(input[i + 1])))
         {
@@ -169,7 +156,6 @@ fn matchNumberKeyword(
     return true;
 }
 
-/// Emits a normalized JSON number token: fixes leading/trailing dots.
 fn emitNumberToken(
     alloc: std.mem.Allocator,
     out: *std.ArrayListUnmanaged(u8),
@@ -206,7 +192,6 @@ fn emitHexNumber(
     try out.appendSlice(alloc, dec);
 }
 
-/// Writes `c` as part of a JSON string body, escaping what JSON forbids raw.
 fn emitStringChar(
     out: *std.ArrayListUnmanaged(u8),
     alloc: std.mem.Allocator,
@@ -230,11 +215,6 @@ fn emitStringChar(
     }
 }
 
-/// Handles the shared escape machinery after a backslash inside a string.
-/// Newline continuations (\ + LF / CRLF) are handled by the callers.
-/// Returns true when the escape was consumed; false when the caller should
-/// treat the backslash literally (invalid escape sequences stay verbatim so
-/// the final JSON parser reports them).
 fn consumeStringEscape(
     input: []const u8,
     backslash_pos: usize,
@@ -278,9 +258,6 @@ fn skipBlockComment(input: []const u8, start: usize) usize {
     return input.len;
 }
 
-/// Emit a double-quoted string, handling escapes, line continuations,
-/// \xNN sequences and raw control characters.
-/// Returns new position after closing quote.
 fn emitDoubleString(input: []const u8, start: usize, out: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator) !usize {
     var i = start;
     try out.append(alloc, '"');
@@ -290,7 +267,6 @@ fn emitDoubleString(input: []const u8, start: usize, out: *std.ArrayListUnmanage
             const next = input[i + 1];
 
             if (next == '\n' or next == '\r') {
-                // line continuation: skip backslash + newline(s)
                 i += 2;
                 if (next == '\r' and i < input.len and input[i] == '\n') i += 1;
                 continue;
@@ -314,7 +290,6 @@ fn emitDoubleString(input: []const u8, start: usize, out: *std.ArrayListUnmanage
         }
 
         if (input[i] < 0x20) {
-            // Raw control character: JSON forbids it raw, escape it.
             try emitStringChar(out, alloc, input[i]);
             i += 1;
             continue;
@@ -326,12 +301,10 @@ fn emitDoubleString(input: []const u8, start: usize, out: *std.ArrayListUnmanage
     return i;
 }
 
-/// Emit a single-quoted string as a double-quoted JSON string.
-/// Returns new position after closing quote.
 fn emitSingleString(input: []const u8, start: usize, out: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator) !usize {
     var i = start;
     try out.append(alloc, '"');
-    i += 1; // skip opening '
+    i += 1;
     while (i < input.len) {
         if (input[i] == '\\' and i + 1 < input.len) {
             const next = input[i + 1];
@@ -383,13 +356,10 @@ fn emitSingleString(input: []const u8, start: usize, out: *std.ArrayListUnmanage
     return i;
 }
 
-/// If input[pos..] starts with an unquoted identifier followed by optional whitespace
-/// then ':', return the end position of the identifier (exclusive). Otherwise null.
 fn tryUnquotedKey(input: []const u8, pos: usize) ?usize {
     if (pos >= input.len or !isIdentStart(input[pos])) return null;
     var j = pos + 1;
     while (j < input.len and isIdentCont(input[j])) j += 1;
-    // skip whitespace and comments
     var k = j;
     while (k < input.len) {
         if (isAsciiWhitespace(input[k])) {
@@ -417,22 +387,18 @@ fn skipJson5Ignorable(input: []const u8, start: usize) usize {
             i += 1;
             continue;
         }
-        // NBSP
         if (matchUtf8(input, i, "\xC2\xA0")) {
             i += 2;
             continue;
         }
-        // LS / PS
         if (matchUtf8(input, i, "\xE2\x80\xA8") or matchUtf8(input, i, "\xE2\x80\xA9")) {
             i += 3;
             continue;
         }
-        // Line comment //
         if (input[i] == '/' and i + 1 < input.len and input[i + 1] == '/') {
             while (i < input.len and input[i] != '\n') i += 1;
             continue;
         }
-        // Block comment
         if (input[i] == '/' and i + 1 < input.len and input[i + 1] == '*') {
             i = skipBlockComment(input, i);
             continue;
@@ -480,8 +446,6 @@ fn isNumberChar(c: u8) bool {
     return std.ascii.isDigit(c) or c == '.' or c == 'e' or c == 'E' or c == '+' or c == '-';
 }
 
-/// Parse JSON5 input into a std.json.Value.
-/// Caller owns the returned Parsed value and must call `.deinit()`.
 pub fn parse(input: []const u8, alloc: std.mem.Allocator) !std.json.Parsed(std.json.Value) {
     const clean = try sanitize(input, alloc);
     defer alloc.free(clean);

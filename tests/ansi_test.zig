@@ -2,8 +2,6 @@ const std = @import("std");
 
 const ansi = @import("lib").ansi;
 
-// Snapshot of the public style surface: any accidental change to a code
-// breaks terminal rendering everywhere at once, so pin them here.
 test "ansi color codes are stable" {
     ansi.enabled = true;
     defer ansi.enabled = true;

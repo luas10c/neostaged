@@ -1,6 +1,5 @@
 const std = @import("std");
 
-/// Single source of truth for the package version.
 const build_zon = @import("build.zig.zon");
 
 pub fn build(b: *std.Build) void {
@@ -63,11 +62,8 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    // spinner.zig declares libc externs (fork, ioctl, poll...).
     test_module.link_libc = true;
 
-    // Suites under tests/ reach every implementation module through one
-    // barrel import ("lib"), keeping each file in a single compilation module.
     const lib_test_module = b.createModule(.{
         .root_source_file = b.path("src/lib.zig"),
         .target = target,

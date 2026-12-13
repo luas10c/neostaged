@@ -1,6 +1,3 @@
-//! Git plumbing for safe task execution: backup snapshots, hiding of
-//! partially-staged changes, and restoration helpers.
-
 const std = @import("std");
 
 pub const backup_ref = "refs/neostaged/backup";
@@ -46,7 +43,6 @@ pub const CaptureResult = struct {
     }
 };
 
-/// Current branch short name, or null when detached/unavailable.
 pub fn currentBranch(io: std.Io, allocator: std.mem.Allocator, repo_root: []const u8) !?[]const u8 {
     const result = try gitRun(io, allocator, repo_root, &.{ "rev-parse", "--abbrev-ref", "HEAD" });
     defer result.deinit(allocator);
@@ -59,8 +55,6 @@ pub fn currentBranch(io: std.Io, allocator: std.mem.Allocator, repo_root: []cons
     return try allocator.dupe(u8, name);
 }
 
-/// Snapshot of index + worktree stored under a dedicated ref, away from the
-/// user's personal stash stack. Returns null when there is nothing to back up.
 pub fn createBackup(io: std.Io, allocator: std.mem.Allocator, repo_root: []const u8) !?Backup {
     const created = try gitRun(io, allocator, repo_root, &.{ "stash", "create", "neostaged automatic backup" });
     defer created.deinit(allocator);
@@ -87,9 +81,7 @@ pub const Backup = struct {
     }
 };
 
-/// Restores index and worktree from the backup snapshot.
 pub fn applyBackup(io: std.Io, allocator: std.mem.Allocator, repo_root: []const u8) !void {
-    // Prefer restoring the staged/unstaged split; fall back to plain apply.
     var result = try gitRun(io, allocator, repo_root, &.{ "stash", "apply", "--index", backup_ref });
     defer result.deinit(allocator);
 
@@ -106,7 +98,6 @@ pub fn dropBackup(io: std.Io, allocator: std.mem.Allocator, repo_root: []const u
     dropped.deinit(allocator);
 }
 
-/// Files that are both staged and carry additional unstaged modifications.
 pub fn detectPartiallyStaged(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -142,9 +133,6 @@ pub fn detectPartiallyStaged(
     return try partial.toOwnedSlice(allocator);
 }
 
-/// Snapshot needed to restore one partially staged file later through a
-/// three-way merge: the staged blob (merge base) and the original worktree
-/// content (theirs), both stored safely in the object database.
 pub const HiddenPartial = struct {
     path: []const u8,
     base_blob: []const u8,
@@ -157,8 +145,6 @@ pub const HiddenPartial = struct {
     }
 };
 
-/// Snapshots each file's original worktree content into the object database
-/// and records the staged blob as merge base.
 pub fn snapshotPartiallyStaged(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -203,7 +189,6 @@ fn stagedBlobSpec(allocator: std.mem.Allocator, file: []const u8) ![]const u8 {
     return std.fmt.allocPrint(allocator, ":{s}", .{file});
 }
 
-/// Resets worktree copies of `files` to their staged (index) content.
 pub fn discardWorktreeChanges(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -222,9 +207,6 @@ pub fn discardWorktreeChanges(
     if (!result.ok()) return error.CheckoutFailed;
 }
 
-/// Three-way merges each hidden file back onto the task-modified worktree
-/// copy. Returns false when any file conflicts; conflicting files are left
-/// untouched so the caller can abort without losing anything.
 pub fn restoreHiddenPartials(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -250,7 +232,7 @@ fn mergeOne(
     defer allocator.free(abs_file);
 
     const ours_bytes = std.Io.Dir.cwd().readFileAlloc(io, abs_file, allocator, .limited(64 * 1024 * 1024)) catch |err| switch (err) {
-        error.FileNotFound => return, // deleted by tasks: nothing to merge into
+        error.FileNotFound => return,
         else => return err,
     };
     defer allocator.free(ours_bytes);
@@ -260,14 +242,11 @@ fn mergeOne(
     const theirs_bytes = try catBlob(io, allocator, repo_root, item.theirs_blob);
     defer allocator.free(theirs_bytes);
 
-    // Tasks left this file untouched: the original worktree content is the
-    // answer outright — no merge (and no trouble with binary files).
     if (std.mem.eql(u8, ours_bytes, base_bytes)) {
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = abs_file, .data = theirs_bytes });
         return;
     }
 
-    // Tasks rewrote exactly what the user had in the worktree: keep tasks' result.
     if (std.mem.eql(u8, ours_bytes, theirs_bytes)) {
         return;
     }
@@ -306,7 +285,6 @@ fn mergeOne(
 
     if (merge.term != .exited or merge.term.exited != 0) return error.MergeConflict;
 
-    // Merge succeeded: replace the worktree file with the merged result.
     const merged_bytes = try std.Io.Dir.cwd().readFileAlloc(io, tmp_ours, allocator, .limited(64 * 1024 * 1024));
     defer allocator.free(merged_bytes);
 
@@ -324,8 +302,6 @@ fn catBlob(io: std.Io, allocator: std.mem.Allocator, repo_root: []const u8, blob
     return @constCast(result.stdout);
 }
 
-/// True when the index holds no changes relative to HEAD, meaning every
-/// originally staged change was undone.
 pub fn indexIsEmptyAgainstHead(
     io: std.Io,
     allocator: std.mem.Allocator,

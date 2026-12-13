@@ -17,12 +17,8 @@ pub const CliOptions = struct {
     config: ?[]const u8,
     list: bool,
     color: bool,
-    /// Create a backup snapshot before running tasks and restore it on failure.
     stash: bool = true,
-    /// Revert task modifications when tasks fail. With stash disabled, the
-    /// working tree is left as-is instead.
     revert: bool = true,
-    /// Do not fail when tasks undo every staged change (empty commit).
     allow_empty: bool = false,
 };
 
@@ -76,12 +72,8 @@ const ConfigExecutionGroup = struct {
     }
 };
 
-/// Cache mapping an absolute directory to the nearest config file path found
-/// walking up from it (or null when none exists up to the repo root).
-/// Keys and non-null values are owned by the map.
 const NearestConfigCache = std.StringHashMapUnmanaged(?[]const u8);
 
-/// Inline error space: shows the failing output right below its row.
 fn printErrorSpace(io: std.Io, allocator: std.mem.Allocator, message: []const u8) void {
     const max_lines: usize = 6;
     var it = std.mem.splitScalar(u8, message, '\n');
@@ -113,7 +105,6 @@ fn printErrorSpace(io: std.Io, allocator: std.mem.Allocator, message: []const u8
     }
 }
 
-/// Full-width horizontal rule
 pub fn run(io: std.Io, allocator: std.mem.Allocator, options: CliOptions) !void {
     ansi.enabled = options.color;
     if (std.c.getenv("NEOSTAGED_DBG") != null) dbg_on = true;
@@ -211,7 +202,6 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, options: CliOptions) !void 
     }
 
     var failed: ?Failure = null;
-    // Single ownership point: freed on every exit path, including early errors.
     defer if (failed) |failure| failure.deinit(allocator);
 
     var backup: ?git.Backup = null;
@@ -358,7 +348,6 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, options: CliOptions) !void 
                 try stdoutPrint(io, "\u{2502} \u{25B8} {s} \u{b7} {d} {s}\n", .{ task.pattern, task.files.len, fileLabel(task.files.len) });
             }
 
-            // Command rows hang from the rail: "|   glyph label ... note".
             const tree_prefix = if (ansi.enabled)
                 try ansi.gray(allocator, "\u{2502}  ")
             else
@@ -410,7 +399,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, options: CliOptions) !void 
 
                     const fail_note: []const u8 = switch (result.term) {
                         .exited => |code| try std.fmt.allocPrint(allocator, "failed \u{b7} exit {d}", .{code}),
-                        .signal => |sig| try std.fmt.allocPrint(allocator, "failed \u{b7} signal {d}", .{@intFromEnum(sig)}),
+                        .signal => |sig| try std.fmt.allocPrint(allocator, "failed \u{b7} signal {d}", .{@backingInt(sig)}),
                         else => try allocator.dupe(u8, "failed"),
                     };
                     defer allocator.free(@constCast(fail_note));
@@ -521,7 +510,6 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, options: CliOptions) !void 
 
     revertToOriginalState(io, allocator, repo_root, options, backup);
 
-    // Rail close for failure path.
     try printRailBlank(io, allocator);
 
     {
@@ -618,7 +606,6 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, options: CliOptions) !void 
     return error.CommandFailed;
 }
 
-/// Best-effort return to the pre-run state after failures or empty commits.
 fn revertToOriginalState(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -639,9 +626,6 @@ fn revertToOriginalState(
     }
 
     if (backup) |b| {
-        // Discard task modifications, then bring back the original state
-        // (including the previously staged content and any hidden dirt —
-        // the snapshot was taken before anything was hidden).
         const reset = runCapture(io, allocator, &.{ "git", "reset", "--hard", "HEAD" }, repo_root) catch |err| {
             stderrPrint(io, "✖ failed to revert ({s}); backup kept at {s} ({s})\n", .{ @errorName(err), git.backup_ref, b.hash }) catch {};
             return;
@@ -791,7 +775,6 @@ fn renderCommand(
     command: []const u8,
     files: [][]const u8,
 ) ![]const u8 {
-    // {nofiles}: run the command as-is, without appending matched files.
     if (std.mem.indexOf(u8, command, nofiles_placeholder)) |_| {
         const stripped = try replaceAll(allocator, command, nofiles_placeholder, "");
         defer allocator.free(stripped);
@@ -805,8 +788,6 @@ fn renderCommand(
         return try replaceAll(allocator, command, files_placeholder, quoted_files);
     }
 
-    // No placeholder: append the files automatically so commands like
-    // "eslint" receive the matched staged files as arguments.
     return try std.mem.join(allocator, " ", &.{ command, quoted_files });
 }
 
@@ -833,7 +814,6 @@ fn summarizeCommand(
     const with_files = try replaceAll(allocator, command, files_placeholder, "<files>");
     defer allocator.free(with_files);
 
-    // Hide the {nofiles} marker from the displayed label.
     var owned_display: ?[]const u8 = null;
     defer if (owned_display) |value| allocator.free(value);
 
@@ -1130,7 +1110,6 @@ fn fileLabel(count: usize) []const u8 {
     return if (count == 1) "file" else "files";
 }
 
-/// Blank continuation line of the left rail.
 fn printRailBlank(io: std.Io, allocator: std.mem.Allocator) !void {
     if (ansi.enabled) {
         const bar = try ansi.gray(allocator, "\u{2502}");
@@ -1141,7 +1120,6 @@ fn printRailBlank(io: std.Io, allocator: std.mem.Allocator) !void {
     }
 }
 
-/// Close the rail when bailing out through an early error path.
 fn railCapOnly(io: std.Io, allocator: std.mem.Allocator) void {
     if (ansi.enabled) {
         const cap = ansi.gray(allocator, "\u{2570}\u{2500}") catch return;
@@ -1209,9 +1187,6 @@ fn fmtDuration(allocator: std.mem.Allocator, ms: i64) ![]const u8 {
     return std.fmt.allocPrint(allocator, "{d}ms", .{ms});
 }
 
-/// Horizontal rule with embedded label + optional right text.
-// ---- v4 panel helpers ----
-
 fn boxTop(io: std.Io, allocator: std.mem.Allocator) !void {
     try boxEdge(io, allocator, "\u{256D}", "\u{256E}");
 }
@@ -1244,10 +1219,9 @@ fn boxEdge(io: std.Io, allocator: std.mem.Allocator, left_char: []const u8, righ
     try stdoutPrint(io, "{s}\n", .{out.items});
 }
 
-/// "│   content<pad>│" padded panel row.
 fn boxRow(io: std.Io, allocator: std.mem.Allocator, styled_content: []const u8, visible: usize) !void {
     const width = spinner.termWidth();
-    const used = @min(visible + 6, width); // 3-space lead + both border bars
+    const used = @min(visible + 6, width);
     const pad = width -| used;
 
     var out: std.ArrayListUnmanaged(u8) = .empty;
@@ -1273,7 +1247,6 @@ fn boxRow(io: std.Io, allocator: std.mem.Allocator, styled_content: []const u8, 
     try stdoutPrint(io, "{s}\n", .{out.items});
 }
 
-/// Duration meter ▐████░░░▌ scaled against a 1s ceiling.
 fn durationBar(allocator: std.mem.Allocator, ms: i64) ![]const u8 {
     const cells: usize = 14;
     const filled: usize = @intFromFloat(@min(@as(f64, @floatFromInt(ms)) / 1000.0, 1.0) * @as(f64, @floatFromInt(cells)));
@@ -1329,8 +1302,6 @@ fn buildConfigExecutionGroups(
 
         const file_dir = std.fs.path.dirname(absolute_file) orelse repo_root;
 
-        // Files whose directory chain has no configuration are ignored, like
-        // lint-staged: only fail when no staged file resolves to any config.
         const resolved = try resolveNearestCached(io, allocator, repo_root, file_dir, &nearest_cache);
         const config_path = resolved orelse continue;
 
