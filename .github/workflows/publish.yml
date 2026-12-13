@@ -40,7 +40,7 @@ jobs:
           version: 0.17.1
 
       - name: Install dependencies
-        run: npm ci --omit=optional
+        run: npm ci
 
       - name: Check tag version matches package versions
         shell: bash
