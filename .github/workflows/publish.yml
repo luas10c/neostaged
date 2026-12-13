@@ -1,0 +1,119 @@
+name: Publish
+
+on:
+  push:
+    tags:
+      - 'v*'
+  release:
+    types:
+      - published
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+
+    env:
+      CI: true
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26.x
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+
+      - name: Setup Zig
+        uses: vercel-labs/setup-zig@v1
+        with:
+          version: 0.17.1
+
+      - name: Install dependencies
+        run: npm ci --omit=optional
+
+      - name: Check tag version matches package versions
+        shell: bash
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          versions="$(for dir in packages/cli packages/neostaged-*/; do npm --prefix "$dir" pkg get version | tr -d '"'; done | sort -u)"
+          if [ "$versions" != "$tag_version" ]; then
+            echo "error: tag v$tag_version does not match package versions: $versions" >&2
+            exit 1
+          fi
+          echo "package versions match tag v$tag_version"
+
+      - name: Run Zig Tests
+        run: zig build test
+
+      - name: Build CLI
+        run: npm run --prefix packages/cli build
+
+      - name: Lint CLI
+        run: npm run --prefix packages/cli lint
+
+      - name: Test CLI
+        run: npm run --prefix packages/cli test
+
+      - name: Fetch Node.js libraries
+        run: ./fetch-node-libs.sh
+
+      - name: Build platform packages
+        run: ./build-platforms.sh
+
+      - name: Publish platform packages
+        shell: bash
+        run: |
+          for dir in packages/neostaged-*/; do
+            dir="${dir%/}"
+            package="$(npm --prefix "$dir" pkg get name | tr -d '"')"
+            version="$(npm --prefix "$dir" pkg get version | tr -d '"')"
+
+            echo "Checking $package@$version"
+
+            if npm view "$package@$version" version >/dev/null 2>&1; then
+              echo "$package@$version already exists on npm, skipping."
+              continue
+            fi
+
+            echo "Publishing $package@$version from $dir..."
+            npm publish "$dir" --provenance --access public
+          done
+
+      - name: Publish CLI package
+        shell: bash
+        run: |
+          dir="./packages/cli"
+          package="$(npm --prefix "$dir" pkg get name | tr -d '"')"
+          version="$(npm --prefix "$dir" pkg get version | tr -d '"')"
+
+          echo "Checking $package@$version"
+
+          if npm view "$package@$version" version >/dev/null 2>&1; then
+            echo "$package@$version already exists on npm, skipping CLI publish."
+            exit 0
+          fi
+
+          native_version="$(npm --prefix ./packages/neostaged-linux-x64-gnu pkg get version | tr -d '"')"
+          echo "Syncing optionalDependencies pins to native version $native_version..."
+
+          for dep in darwin-arm64 darwin-x64 linux-arm-gnueabihf linux-arm64-gnu linux-arm64-musl linux-ppc64-gnu linux-s390x-gnu linux-x64-gnu linux-x64-musl win32-arm64-msvc win32-ia32-msvc win32-x64-msvc; do
+            npm pkg set "optionalDependencies.@neostaged/neostaged-$dep=$native_version" --prefix "$dir"
+          done
+
+          echo "Building CLI package $package@$version..."
+          npm run --prefix packages/cli build
+          cp -f README.md "$dir/README.md"
+
+          echo "Publishing CLI package $package@$version..."
+          npm publish "$dir" --provenance --access public
