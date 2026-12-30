@@ -20,17 +20,16 @@
     "build": "tsc -p tsconfig.build.json",
     "postbuild": "tsc-alias -f -p tsconfig.build.json",
     "lint": "eslint --cache",
-    "test": "jest --passWithNoTests --verbose",
-    "test:ci": "jest --passWithNoTests --ci",
-    "test:watch": "jest --passWithNoTests --watch",
-    "test:watchAll": "jest --passWithNoTests --watchAll",
-    "test:coverage": "jest --passWithNoTests --coverage"
+    "test": "node --experimental-vm-modules --no-warnings ../../node_modules/.bin/jest --passWithNoTests --verbose",
+    "test:ci": "node --experimental-vm-modules --no-warnings ../../node_modules/.bin/jest --passWithNoTests --ci",
+    "test:watch": "node --experimental-vm-modules --no-warnings ../../node_modules/.bin/jest --passWithNoTests --watch",
+    "test:watchAll": "node --experimental-vm-modules --no-warnings ../../node_modules/.bin/jest --passWithNoTests --watchAll",
+    "test:coverage": "node --experimental-vm-modules --no-warnings ../../node_modules/.bin/jest --passWithNoTests --coverage"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@jest/globals": "^30.5.2",
     "@stylistic/eslint-plugin": "^6.1.2",
-    "@swc/jest": "^0.2.39",
     "@types/node": "^26.6.12",
     "eslint": "^10.17.0",
     "globals": "^17.15.1",
@@ -66,5 +65,8 @@
   "engines": {
     "node": ">=20.11"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "@oxsun/jest": "^0.12.0"
+  }
 }

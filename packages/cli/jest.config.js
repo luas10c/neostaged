@@ -4,7 +4,7 @@ export default defineConfig({
   cache: true,
   setupFilesAfterEnv: ['<rootDir>/tests/setup.ts'],
   transform: {
-    '^.+\\.(t|j)sx?$': '@swc/jest'
+    '^.+\\.(t|j)sx?$': ['@oxsun/jest', { sourcemap: false }]
   },
   moduleNameMapper: {
     "^#/(.+)$": '<rootDir>/src/$1'
