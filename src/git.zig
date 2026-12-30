@@ -28,6 +28,69 @@ fn gitRun(
     };
 }
 
+/// Like `gitRun`, but feeds `input` to the child's stdin. The input is written
+/// from its own thread so a child that blocks on a full stdout or stderr pipe
+/// cannot deadlock against us.
+fn gitRunInput(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    repo_root: []const u8,
+    argv: []const []const u8,
+    input: []const u8,
+) !CaptureResult {
+    var full_argv: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer full_argv.deinit(allocator);
+
+    try full_argv.append(allocator, "git");
+    try full_argv.appendSlice(allocator, argv);
+
+    var child = try std.process.spawn(io, .{
+        .argv = full_argv.items,
+        .cwd = .{ .path = repo_root },
+        .stdin = .pipe,
+        .stdout = .pipe,
+        .stderr = .pipe,
+        .create_no_window = true,
+    });
+    defer child.kill(io);
+
+    const stdin = child.stdin.?;
+    child.stdin = null;
+    const writer = std.Thread.spawn(.{}, writeInput, .{ io, stdin, input }) catch |err| {
+        stdin.close(io);
+        return err;
+    };
+    defer writer.join();
+
+    var buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
+    var reader: std.Io.File.MultiReader = undefined;
+    reader.init(allocator, io, buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
+    defer reader.deinit();
+
+    while (reader.fill(4096, .none)) |_| {} else |err| switch (err) {
+        error.EndOfStream => {},
+        else => |e| return e,
+    }
+    try reader.checkAnyError();
+
+    const term = try child.wait(io);
+
+    const stdout = try reader.toOwnedSlice(0);
+    errdefer allocator.free(stdout);
+
+    return .{
+        .stdout = stdout,
+        .stderr = try reader.toOwnedSlice(1),
+        .term = term,
+    };
+}
+
+fn writeInput(io: std.Io, stdin: std.Io.File, input: []const u8) void {
+    defer stdin.close(io);
+    // A child that exits early closes the pipe; its exit status reports why.
+    stdin.writeStreamingAll(io, input) catch {};
+}
+
 pub const CaptureResult = struct {
     stdout: []const u8,
     stderr: []const u8,
@@ -157,36 +220,93 @@ pub fn snapshotPartiallyStaged(
         hidden.deinit(allocator);
     }
 
-    for (partial_files) |file| {
-        const theirs = try gitRun(io, allocator, repo_root, &.{ "hash-object", "-w", "--", file });
-        defer theirs.deinit(allocator);
-
-        const spec = try stagedBlobSpec(allocator, file);
-        defer allocator.free(spec);
-
-        const base = try gitRun(io, allocator, repo_root, &.{ "rev-parse", "--verify", spec });
-        defer base.deinit(allocator);
-
-        if (!theirs.ok() or !base.ok()) return error.SnapshotFailed;
-
-        const theirs_oid = try allocator.dupe(u8, std.mem.trim(u8, theirs.stdout, " \n\r\t"));
-        errdefer allocator.free(theirs_oid);
-
-        const base_oid = try allocator.dupe(u8, std.mem.trim(u8, base.stdout, " \n\r\t"));
-        errdefer allocator.free(base_oid);
-
-        try hidden.append(allocator, .{
-            .path = try allocator.dupe(u8, file),
-            .base_blob = base_oid,
-            .theirs_blob = theirs_oid,
-        });
+    var rest = partial_files;
+    while (rest.len > 0) {
+        const batch = rest[0..@min(rest.len, partial_batch_size)];
+        rest = rest[batch.len..];
+        try snapshotBatch(io, allocator, repo_root, batch, &hidden);
     }
 
     return try hidden.toOwnedSlice(allocator);
 }
 
-fn stagedBlobSpec(allocator: std.mem.Allocator, file: []const u8) ![]const u8 {
-    return std.fmt.allocPrint(allocator, ":{s}", .{file});
+/// Files handled per git process. Keeps argv well below the OS limit and bounds
+/// how many blobs are held in memory while restoring.
+const partial_batch_size = 100;
+
+fn snapshotBatch(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    repo_root: []const u8,
+    files: [][]const u8,
+    hidden: *std.ArrayListUnmanaged(HiddenPartial),
+) !void {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var hash_argv: std.ArrayListUnmanaged([]const u8) = .empty;
+    try hash_argv.appendSlice(arena, &.{ "hash-object", "-w", "--" });
+    try hash_argv.appendSlice(arena, files);
+
+    var parse_argv: std.ArrayListUnmanaged([]const u8) = .empty;
+    try parse_argv.append(arena, "rev-parse");
+    for (files) |file| try parse_argv.append(arena, try std.fmt.allocPrint(arena, ":{s}", .{file}));
+
+    const theirs = try gitRun(io, arena, repo_root, hash_argv.items);
+    const base = try gitRun(io, arena, repo_root, parse_argv.items);
+    if (!theirs.ok() or !base.ok()) return error.SnapshotFailed;
+
+    // Both commands print one object id per argument, in argument order.
+    var theirs_oids = std.mem.tokenizeAny(u8, theirs.stdout, "\r\n");
+    var base_oids = std.mem.tokenizeAny(u8, base.stdout, "\r\n");
+
+    for (files) |file| {
+        const theirs_oid = try allocator.dupe(u8, theirs_oids.next() orelse return error.SnapshotFailed);
+        errdefer allocator.free(theirs_oid);
+
+        const base_oid = try allocator.dupe(u8, base_oids.next() orelse return error.SnapshotFailed);
+        errdefer allocator.free(base_oid);
+
+        const path = try allocator.dupe(u8, file);
+        errdefer allocator.free(path);
+
+        try hidden.append(allocator, .{
+            .path = path,
+            .base_blob = base_oid,
+            .theirs_blob = theirs_oid,
+        });
+    }
+
+    if (theirs_oids.next() != null or base_oids.next() != null) return error.SnapshotFailed;
+}
+
+/// Stages the worktree state of `files`, including deletions. `git add` matches
+/// every pathspec against every index entry, which is quadratic for large
+/// commits, and treats names such as `[id].ts` as globs. `update-index` looks
+/// each path up directly and literally.
+pub fn stageFiles(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    repo_root: []const u8,
+    files: [][]const u8,
+) !CaptureResult {
+    var input: std.ArrayListUnmanaged(u8) = .empty;
+    defer input.deinit(allocator);
+
+    for (files) |file| {
+        try input.appendSlice(allocator, file);
+        try input.append(allocator, 0);
+    }
+
+    return gitRunInput(io, allocator, repo_root, &.{
+        "update-index",
+        "--add",
+        "--remove",
+        "--ignore-skip-worktree-entries",
+        "-z",
+        "--stdin",
+    }, input.items);
 }
 
 pub fn discardWorktreeChanges(
@@ -213,11 +333,22 @@ pub fn restoreHiddenPartials(
     repo_root: []const u8,
     hidden: []HiddenPartial,
 ) !bool {
-    for (hidden) |item| {
-        mergeOne(io, allocator, repo_root, item) catch |err| switch (err) {
-            error.MergeConflict => return false,
-            else => return err,
-        };
+    var rest = hidden;
+    while (rest.len > 0) {
+        const batch = rest[0..@min(rest.len, partial_batch_size)];
+        rest = rest[batch.len..];
+
+        var blobs = try readBlobs(io, allocator, repo_root, batch);
+        defer blobs.deinit(allocator);
+
+        for (batch) |item| {
+            const base_bytes = try blobs.next(item.base_blob);
+            const theirs_bytes = try blobs.next(item.theirs_blob);
+            mergeOne(io, allocator, repo_root, item.path, base_bytes, theirs_bytes) catch |err| switch (err) {
+                error.MergeConflict => return false,
+                else => return err,
+            };
+        }
     }
     return true;
 }
@@ -226,9 +357,11 @@ fn mergeOne(
     io: std.Io,
     allocator: std.mem.Allocator,
     repo_root: []const u8,
-    item: HiddenPartial,
+    path: []const u8,
+    base_bytes: []const u8,
+    theirs_bytes: []const u8,
 ) !void {
-    const abs_file = try std.fs.path.join(allocator, &.{ repo_root, item.path });
+    const abs_file = try std.fs.path.join(allocator, &.{ repo_root, path });
     defer allocator.free(abs_file);
 
     const ours_bytes = std.Io.Dir.cwd().readFileAlloc(io, abs_file, allocator, .limited(64 * 1024 * 1024)) catch |err| switch (err) {
@@ -236,11 +369,6 @@ fn mergeOne(
         else => return err,
     };
     defer allocator.free(ours_bytes);
-
-    const base_bytes = try catBlob(io, allocator, repo_root, item.base_blob);
-    defer allocator.free(base_bytes);
-    const theirs_bytes = try catBlob(io, allocator, repo_root, item.theirs_blob);
-    defer allocator.free(theirs_bytes);
 
     if (std.mem.eql(u8, ours_bytes, base_bytes)) {
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = abs_file, .data = theirs_bytes });
@@ -291,15 +419,55 @@ fn mergeOne(
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = abs_file, .data = merged_bytes });
 }
 
-fn catBlob(io: std.Io, allocator: std.mem.Allocator, repo_root: []const u8, blob: []const u8) ![]u8 {
-    const result = try gitRun(io, allocator, repo_root, &.{ "cat-file", "blob", blob });
+/// Sequential reader over `git cat-file --batch` output, where each object is
+/// `<oid> <type> <size>\n<contents>\n`.
+const BlobReader = struct {
+    output: CaptureResult,
+    pos: usize = 0,
 
+    fn deinit(self: *BlobReader, allocator: std.mem.Allocator) void {
+        self.output.deinit(allocator);
+    }
+
+    fn next(self: *BlobReader, oid: []const u8) ![]const u8 {
+        const rest = self.output.stdout[self.pos..];
+        const header_end = std.mem.indexOfScalar(u8, rest, '\n') orelse return error.CatFileFailed;
+
+        var fields = std.mem.splitScalar(u8, rest[0..header_end], ' ');
+        if (!std.mem.eql(u8, fields.first(), oid)) return error.CatFileFailed;
+        if (!std.mem.eql(u8, fields.next() orelse "", "blob")) return error.CatFileFailed;
+        const size = std.fmt.parseInt(usize, fields.next() orelse "", 10) catch return error.CatFileFailed;
+
+        const contents = rest[header_end + 1 ..];
+        if (size >= contents.len) return error.CatFileFailed;
+        self.pos += header_end + 1 + size + 1;
+        return contents[0..size];
+    }
+};
+
+fn readBlobs(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    repo_root: []const u8,
+    items: []HiddenPartial,
+) !BlobReader {
+    var input: std.ArrayListUnmanaged(u8) = .empty;
+    defer input.deinit(allocator);
+
+    for (items) |item| {
+        for ([_][]const u8{ item.base_blob, item.theirs_blob }) |oid| {
+            try input.appendSlice(allocator, oid);
+            try input.append(allocator, '\n');
+        }
+    }
+
+    const result = try gitRunInput(io, allocator, repo_root, &.{ "cat-file", "--batch" }, input.items);
     if (!result.ok()) {
         result.deinit(allocator);
         return error.CatFileFailed;
     }
 
-    return @constCast(result.stdout);
+    return .{ .output = result };
 }
 
 pub fn indexIsEmptyAgainstHead(

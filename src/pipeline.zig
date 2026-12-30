@@ -907,19 +907,11 @@ fn runShellCommand(
 }
 
 fn applyChanges(io: std.Io, allocator: std.mem.Allocator, cwd: []const u8, files: [][]const u8) !void {
-    var argv: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer argv.deinit(allocator);
-
-    try argv.append(allocator, "git");
-    try argv.append(allocator, "add");
-    try argv.append(allocator, "--");
-    for (files) |file| try argv.append(allocator, file);
-
-    const result = try runCapture(io, allocator, argv.items, cwd);
+    const result = try git.stageFiles(io, allocator, cwd, files);
     defer result.deinit(allocator);
 
     if (result.term != .exited or result.term.exited != 0) {
-        try stderrPrint(io, "failed at git add: {s}\n", .{std.mem.trim(u8, result.stderr, " \n\r\t")});
+        try stderrPrint(io, "failed at git update-index: {s}\n", .{std.mem.trim(u8, result.stderr, " \n\r\t")});
         return error.GitAddFailed;
     }
 }
