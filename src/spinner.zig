@@ -204,13 +204,6 @@ extern "c" fn chdir(path: [*:0]const u8) c_int;
 extern "c" fn read(fd: c_int, buf: [*]u8, count: usize) isize;
 extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
 
-const Timespec = extern struct {
-    sec: c_long,
-    nsec: c_long,
-};
-
-extern "c" fn nanosleep(req: *const Timespec, rem: ?*Timespec) c_int;
-
 fn wifExited(status: c_int) bool {
     return (status & 0x7f) == 0;
 }
@@ -368,39 +361,36 @@ fn animateSpawn(
     errdefer err_buf.deinit(allocator);
 
     var wstatus: c_int = 0;
-    var reaped = false;
     var rendered = false;
     var frame_index: usize = 0;
 
-    while (!reaped) {
-        const wait_result = waitpid(pid, &wstatus, WNOHANG);
-        if (wait_result == pid) {
-            reaped = true;
-            break;
-        }
-
-        drawFrame(io, label, prefix, &rendered, &frame_index, start_ms);
-
-        var chunks: usize = 0;
-        while (chunks < 64) : (chunks += 1) {
-            var pollfds = pipePollFds(state);
-            if ((std.posix.poll(&pollfds, 0) catch 0) == 0) break;
-
-            var progressed = false;
-            if (pollfds[0].revents != 0 and drainFd(state.out_pipe[0], allocator, &out_buf)) progressed = true;
-            if (pollfds[1].revents != 0 and drainFd(state.err_pipe[0], allocator, &err_buf)) progressed = true;
-            if (!progressed) break;
-        }
-
-        sleepTick();
-    }
-
     var pollfds = pipePollFds(state);
     const bufs = [_]*std.ArrayList(u8){ &out_buf, &err_buf };
-    while (pollfds[0].fd >= 0 or pollfds[1].fd >= 0) {
-        if ((std.posix.poll(&pollfds, 50) catch 0) == 0) continue;
+    var next_frame_ms = start_ms;
+    var reap_wait_ms: i32 = 1;
+
+    while (true) {
+        const pipes_open = pollfds[0].fd >= 0 or pollfds[1].fd >= 0;
+        if (!pipes_open and waitpid(pid, &wstatus, WNOHANG) == pid) break;
+
+        const now_ms = std.Io.Timestamp.now(io, .awake).toMilliseconds();
+        if (now_ms >= next_frame_ms) {
+            drawFrame(io, label, prefix, &rendered, &frame_index, start_ms);
+            next_frame_ms = now_ms + frame_interval_ms;
+        }
+
+        // Sleep until there is output or the next frame is due. Both pipes
+        // reaching EOF normally means the child is exiting, so from there only
+        // back off briefly between waitpid calls.
+        var timeout_ms: i32 = @intCast(next_frame_ms - now_ms);
+        if (!pipes_open) {
+            timeout_ms = @min(timeout_ms, reap_wait_ms);
+            reap_wait_ms = @min(reap_wait_ms * 2, 16);
+        }
+
+        if ((std.posix.poll(&pollfds, timeout_ms) catch 0) == 0) continue;
         for (&pollfds, bufs) |*p, buf| {
-            if (p.revents != 0 and !drainFd(p.fd, allocator, buf)) p.fd = -1;
+            if (p.fd >= 0 and p.revents != 0 and !drainFd(p.fd, allocator, buf)) p.fd = -1;
         }
     }
 
@@ -466,19 +456,11 @@ fn drawFrame(
 }
 
 fn drainFd(fd: c_int, allocator: std.mem.Allocator, buf: *std.ArrayList(u8)) bool {
-    var chunk: [4096]u8 = undefined;
+    var chunk: [64 * 1024]u8 = undefined;
     const n = read(fd, &chunk, chunk.len);
     if (n <= 0) return false;
     buf.appendSlice(allocator, chunk[0..@intCast(n)]) catch return false;
     return true;
-}
-
-fn sleepTick() void {
-    const req = Timespec{
-        .sec = 0,
-        .nsec = @intCast(frame_interval_ms * std.time.ns_per_ms),
-    };
-    _ = nanosleep(&req, null);
 }
 
 fn stdoutPrint(io: std.Io, comptime fmt: []const u8, args: anytype) !void {

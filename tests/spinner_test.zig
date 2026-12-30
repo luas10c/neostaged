@@ -205,3 +205,32 @@ test "task can invoke a fake executable found only via the prepended PATH" {
     try expectExitCode(0, result);
     try std.testing.expectEqualStrings("fake-tool-ok\n", result.stdout);
 }
+
+test "runCaptureWithSpinner does not hold fast commands until the next frame" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+
+    var total_ms: i64 = 0;
+    for (0..20) |_| {
+        const result = try captureSilencingStdout(&.{ "sh", "-c", "exit 3" }, null);
+        defer result.deinit(std.testing.allocator);
+        try expectExitCode(3, result);
+        total_ms += result.elapsed_ms;
+    }
+
+    // Waiting for one 80ms frame per command would take at least 1600ms.
+    try std.testing.expect(total_ms < 1000);
+}
+
+test "runCaptureWithSpinner waits for a child that closes its output early" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+
+    const result = try captureSilencingStdout(
+        &.{ "sh", "-c", "echo out; exec >&- 2>&-; sleep 0.3; exit 7" },
+        null,
+    );
+    defer result.deinit(std.testing.allocator);
+
+    try std.testing.expectEqualStrings("out\n", result.stdout);
+    try expectExitCode(7, result);
+    try std.testing.expect(result.elapsed_ms >= 300);
+}
