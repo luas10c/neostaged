@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals'
 
-const addonPath = resolve(import.meta.dirname, '..', 'bin', 'neostaged.node')
+const addonPath = resolve(import.meta.dirname, '..', '..', '..', 'zig-out', 'neostaged-unknown.node')
 
 describe('tasks inherit the user PATH', () => {
   let rootDir: string

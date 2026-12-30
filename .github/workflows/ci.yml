@@ -45,7 +45,6 @@ jobs:
 
       - name: Build CLI & Run Lint / Tests
         run: |
-          cp -f zig-out/neostaged-unknown.node packages/cli/bin/neostaged.node
           npm run --prefix packages/cli build
           npm run --prefix packages/cli lint
           npm run --prefix packages/cli test
