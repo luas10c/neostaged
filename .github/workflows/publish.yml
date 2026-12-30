@@ -56,6 +56,9 @@ jobs:
       - name: Run Zig Tests
         run: zig build test
 
+      - name: Build Native Release Addon
+        run: zig build --release=small
+
       - name: Build CLI
         run: npm run --prefix packages/cli build
 
