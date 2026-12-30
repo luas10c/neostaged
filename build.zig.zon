@@ -2,6 +2,7 @@
     .name = .neostaged,
     .version = "0.3.2",
     .fingerprint = 0x8aee924b75da7a21,
+    .minimum_zig_version = "0.17.1",
     .paths = .{
         "build.zig",
         "build.zig.zon",
