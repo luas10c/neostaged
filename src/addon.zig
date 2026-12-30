@@ -6,6 +6,8 @@ const pipeline = @import("pipeline.zig");
 const napi_env = ?*opaque {};
 const napi_value = ?*opaque {};
 const napi_callback_info = ?*opaque {};
+const napi_deferred = ?*opaque {};
+const napi_async_work = ?*opaque {};
 
 const napi_valuetype = enum(c_int) {
     undefined = 0,
@@ -65,6 +67,51 @@ extern fn napi_get_value_string_utf8(
     result: *usize,
 ) c_int;
 
+extern fn napi_create_string_utf8(
+    env: napi_env,
+    str: [*c]const u8,
+    length: usize,
+    result: *napi_value,
+) c_int;
+
+extern fn napi_create_promise(
+    env: napi_env,
+    deferred: *napi_deferred,
+    promise: *napi_value,
+) c_int;
+
+extern fn napi_resolve_deferred(
+    env: napi_env,
+    deferred: napi_deferred,
+    resolution: napi_value,
+) c_int;
+
+extern fn napi_reject_deferred(
+    env: napi_env,
+    deferred: napi_deferred,
+    rejection: napi_value,
+) c_int;
+
+extern fn napi_create_error(
+    env: napi_env,
+    code: napi_value,
+    msg: napi_value,
+    result: *napi_value,
+) c_int;
+
+extern fn napi_create_async_work(
+    env: napi_env,
+    async_resource: napi_value,
+    async_resource_name: napi_value,
+    execute: *const fn (napi_env, ?*anyopaque) callconv(.c) void,
+    complete: *const fn (napi_env, c_int, ?*anyopaque) callconv(.c) void,
+    data: ?*anyopaque,
+    result: *napi_async_work,
+) c_int;
+
+extern fn napi_queue_async_work(env: napi_env, work: napi_async_work) c_int;
+extern fn napi_delete_async_work(env: napi_env, work: napi_async_work) c_int;
+
 extern fn napi_get_undefined(
     env: napi_env,
     result: *napi_value,
@@ -89,48 +136,24 @@ extern fn napi_set_named_property(
     value: napi_value,
 ) c_int;
 
-fn throwsToJs(err: anyerror) bool {
-    return switch (err) {
-        error.InvalidArguments,
-        error.MissingOptions,
-        error.InvalidOptionType,
-        => true,
-        else => false,
-    };
-}
+/// Options read from the JS object. All strings are owned and freed by `deinit`.
+const Options = struct {
+    cwd: []const u8,
+    config: ?[]const u8,
+    list: bool,
+    color: bool,
+    stash: bool,
+    revert: bool,
+    allow_empty: bool,
 
-fn run(env: napi_env, info: napi_callback_info) callconv(.c) napi_value {
-    var undefined_value: napi_value = null;
-    _ = napi_get_undefined(env, &undefined_value);
-
-    const succeeded = runInner(env, info) catch |err| blk: {
-        pipeline.dbgErrName(@errorName(err));
-        if (!throwsToJs(err)) break :blk false;
-
+    fn deinit(self: Options) void {
         const allocator = std.heap.smp_allocator;
-        const msg = std.fmt.allocPrintSentinel(
-            allocator,
-            "neostaged failed: {s}",
-            .{@errorName(err)},
-            0,
-        ) catch {
-            _ = napi_throw_error(env, null, "neostaged failed");
-            break :blk false;
-        };
+        allocator.free(self.cwd);
+        if (self.config) |config| allocator.free(config);
+    }
+};
 
-        _ = napi_throw_error(env, null, msg.ptr);
-        allocator.free(msg);
-        break :blk false;
-    };
-
-    if (!succeeded) return undefined_value;
-
-    var bool_value: napi_value = null;
-    _ = napi_get_boolean(env, true, &bool_value);
-    return bool_value;
-}
-
-fn runInner(env: napi_env, info: napi_callback_info) !bool {
+fn parseOptions(env: napi_env, info: napi_callback_info) !Options {
     var argc: usize = 1;
     var argv: [1]napi_value = .{null};
 
@@ -145,34 +168,122 @@ fn runInner(env: napi_env, info: napi_callback_info) !bool {
     const allocator = std.heap.smp_allocator;
 
     const cwd = try getOptionalString(env, argv[0], "cwd") orelse try allocator.dupe(u8, ".");
-    defer allocator.free(cwd);
+    errdefer allocator.free(cwd);
 
-    const config_arg = try getOptionalString(env, argv[0], "config") orelse try allocator.dupe(u8, "");
-    defer allocator.free(config_arg);
+    var config = try getOptionalString(env, argv[0], "config");
+    errdefer if (config) |value| allocator.free(value);
+    if (config) |value| {
+        if (value.len == 0) {
+            allocator.free(value);
+            config = null;
+        }
+    }
 
-    const config: ?[]const u8 = if (config_arg.len > 0) config_arg else null;
+    return .{
+        .cwd = cwd,
+        .config = config,
+        .list = try getOptionalBool(env, argv[0], "list") orelse false,
+        .color = try getOptionalBool(env, argv[0], "color") orelse false,
+        .stash = try getOptionalBool(env, argv[0], "stash") orelse true,
+        .revert = try getOptionalBool(env, argv[0], "revert") orelse true,
+        .allow_empty = try getOptionalBool(env, argv[0], "allow_empty") orelse false,
+    };
+}
 
-    const list = try getOptionalBool(env, argv[0], "list") orelse false;
-    const color = try getOptionalBool(env, argv[0], "color") orelse false;
-
-    const stash = try getOptionalBool(env, argv[0], "stash") orelse true;
-    const revert = try getOptionalBool(env, argv[0], "revert") orelse true;
-    const allow_empty = try getOptionalBool(env, argv[0], "allow_empty") orelse false;
+/// Runs the pipeline. Safe to call from any thread (does not touch N-API).
+fn execute(options: Options) bool {
+    const allocator = std.heap.smp_allocator;
 
     var threaded_io = std.Io.Threaded.init(allocator, .{ .environ = taskenv.processEnviron() });
     defer threaded_io.deinit();
 
-    try pipeline.run(threaded_io.io(), allocator, .{
-        .cwd = cwd,
-        .config = config,
-        .list = list,
-        .color = color,
-        .stash = stash,
-        .revert = revert,
-        .allow_empty = allow_empty,
-    });
+    pipeline.run(threaded_io.io(), allocator, .{
+        .cwd = options.cwd,
+        .config = options.config,
+        .list = options.list,
+        .color = options.color,
+        .stash = options.stash,
+        .revert = options.revert,
+        .allow_empty = options.allow_empty,
+    }) catch |err| {
+        pipeline.dbgErrName(@errorName(err));
+        return false;
+    };
 
     return true;
+}
+
+fn throwError(env: napi_env, err: anyerror) void {
+    const allocator = std.heap.smp_allocator;
+    const msg = std.fmt.allocPrintSentinel(allocator, "neostaged failed: {s}", .{@errorName(err)}, 0) catch {
+        _ = napi_throw_error(env, null, "neostaged failed");
+        return;
+    };
+    defer allocator.free(msg);
+    _ = napi_throw_error(env, null, msg.ptr);
+}
+
+fn boolValue(env: napi_env, value: bool) napi_value {
+    var result: napi_value = null;
+    _ = napi_get_boolean(env, value, &result);
+    return result;
+}
+
+const AsyncWork = struct {
+    options: Options,
+    deferred: napi_deferred = null,
+    work: napi_async_work = null,
+    ok: bool = false,
+};
+
+fn executeAsync(_: napi_env, data: ?*anyopaque) callconv(.c) void {
+    const work: *AsyncWork = @ptrCast(@alignCast(data));
+    work.ok = execute(work.options);
+}
+
+fn completeAsync(env: napi_env, _: c_int, data: ?*anyopaque) callconv(.c) void {
+    const work: *AsyncWork = @ptrCast(@alignCast(data));
+    defer {
+        _ = napi_delete_async_work(env, work.work);
+        work.options.deinit();
+        std.heap.smp_allocator.destroy(work);
+    }
+
+    _ = napi_resolve_deferred(env, work.deferred, boolValue(env, work.ok));
+}
+
+/// `runAsync(options): Promise<boolean>` - runs the pipeline on the libuv thread pool.
+fn runAsync(env: napi_env, info: napi_callback_info) callconv(.c) napi_value {
+    const allocator = std.heap.smp_allocator;
+
+    const options = parseOptions(env, info) catch |err| {
+        pipeline.dbgErrName(@errorName(err));
+        throwError(env, err);
+        return null;
+    };
+
+    const work = allocator.create(AsyncWork) catch {
+        options.deinit();
+        _ = napi_throw_error(env, null, "neostaged failed: OutOfMemory");
+        return null;
+    };
+    work.* = .{ .options = options };
+
+    var promise: napi_value = null;
+    var name: napi_value = null;
+    _ = napi_create_string_utf8(env, "neostaged", 9, &name);
+
+    if (napi_create_promise(env, &work.deferred, &promise) != 0 or
+        napi_create_async_work(env, null, name, executeAsync, completeAsync, work, &work.work) != 0 or
+        napi_queue_async_work(env, work.work) != 0)
+    {
+        options.deinit();
+        allocator.destroy(work);
+        _ = napi_throw_error(env, null, "neostaged failed: AsyncWork");
+        return null;
+    }
+
+    return promise;
 }
 
 fn getOptionalBool(env: napi_env, object: napi_value, name: [*c]const u8) !?bool {
@@ -220,27 +331,16 @@ fn getOptionalString(env: napi_env, object: napi_value, name: [*c]const u8) !?[]
     return try std.heap.smp_allocator.dupe(u8, buf[0..written]);
 }
 
+fn register(env: napi_env, exports: napi_value, name: [*c]const u8, cb: *const fn (napi_env, napi_callback_info) callconv(.c) napi_value) void {
+    var fn_value: napi_value = null;
+    _ = napi_create_function(env, name, std.mem.len(name), cb, null, &fn_value);
+    _ = napi_set_named_property(env, exports, name, fn_value);
+}
+
 export fn napi_register_module_v1(
     env: napi_env,
     exports: napi_value,
 ) callconv(.c) napi_value {
-    var fn_value: napi_value = null;
-
-    _ = napi_create_function(
-        env,
-        "run",
-        3,
-        run,
-        null,
-        &fn_value,
-    );
-
-    _ = napi_set_named_property(
-        env,
-        exports,
-        "run",
-        fn_value,
-    );
-
+    register(env, exports, "runAsync", runAsync);
     return exports;
 }

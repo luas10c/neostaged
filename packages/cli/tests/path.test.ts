@@ -51,8 +51,7 @@ describe('tasks inherit the user PATH', () => {
 
     const script = `
       const addon = require(${JSON.stringify(addonPath)})
-      const ok = addon.run({ cwd: ${JSON.stringify(repoDir)}, color: false, stash: false, revert: false })
-      process.exit(ok ? 0 : 1)
+      addon.runAsync({ cwd: ${JSON.stringify(repoDir)}, color: false, stash: false, revert: false }).then((ok) => process.exit(ok ? 0 : 1))
     `
     const result = spawnSync(process.execPath, ['-e', script], {
       cwd: repoDir,
