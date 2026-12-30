@@ -1,6 +1,6 @@
 .{
     .name = .neostaged,
-    .version = "0.4.1",
+    .version = "0.5.0",
     .fingerprint = 0x8aee924b75da7a21,
     .minimum_zig_version = "0.17.1",
     .paths = .{
