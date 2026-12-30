@@ -193,6 +193,7 @@ pub const CaptureResult = struct {
 
 extern "c" fn fork() c_int;
 extern "c" fn execvp(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
+extern "c" fn execvpe(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) c_int;
 extern "c" fn _exit(code: c_int) noreturn;
 extern "c" fn waitpid(pid: c_int, status: *c_int, options: c_int) c_int;
 extern "c" fn pipe(fds: *[2]c_int) c_int;
@@ -233,11 +234,12 @@ pub fn runCaptureWithSpinner(
     cwd: []const u8,
     label: []const u8,
     prefix: []const u8,
+    environ_map: ?*const std.process.Environ.Map,
 ) !CaptureResult {
     const started = std.Io.Timestamp.now(io, .awake);
 
     if (ansi.enabled and can_animate) {
-        if (animateSpawn(io, allocator, argv, cwd, label, prefix)) |result| {
+        if (animateSpawn(io, allocator, argv, cwd, label, prefix, environ_map)) |result| {
             return result;
         } else |_| {}
     }
@@ -245,6 +247,7 @@ pub fn runCaptureWithSpinner(
     const result = try std.process.run(allocator, io, .{
         .argv = argv,
         .cwd = .{ .path = cwd },
+        .environ_map = environ_map,
     });
 
     const finished = std.Io.Timestamp.now(io, .awake);
@@ -282,6 +285,7 @@ fn animateSpawn(
     cwd: []const u8,
     label: []const u8,
     prefix: []const u8,
+    environ_map: ?*const std.process.Environ.Map,
 ) !CaptureResult {
     const started = std.Io.Timestamp.now(io, .awake);
     const start_ms = started.toMilliseconds();
@@ -297,6 +301,11 @@ fn animateSpawn(
     for (argv, argv_z) |arg, *slot| slot.* = (try arena.allocator().dupeSentinel(u8, arg, 0)).ptr;
 
     const cwd_z = try arena.allocator().dupeSentinel(u8, cwd, 0);
+
+    const env_block: ?std.process.Environ.PosixBlock = if (environ_map) |map|
+        try map.createPosixBlock(arena.allocator(), .{})
+    else
+        null;
 
     var out_pipe: [2]c_int = undefined;
     var err_pipe: [2]c_int = undefined;
@@ -326,7 +335,14 @@ fn animateSpawn(
         if (err_pipe[1] > 2) _ = close(err_pipe[1]);
         if (devnull > 2) _ = close(devnull);
         _ = chdir(cwd_z.ptr);
-        _ = execvp(argv_z[0].?, argv_z.ptr);
+        if (comptime builtin.os.tag == .windows) {
+            _ = execvp(argv_z[0].?, argv_z.ptr);
+        } else if (env_block) |block| {
+            const envp: [*:null]const ?[*:0]const u8 = @ptrCast(block.slice.ptr);
+            _ = execvpe(argv_z[0].?, argv_z.ptr, envp);
+        } else {
+            _ = execvp(argv_z[0].?, argv_z.ptr);
+        }
         _exit(127);
     }
 

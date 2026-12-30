@@ -1,5 +1,6 @@
 const std = @import("std");
 
+const taskenv = @import("env.zig");
 const pipeline = @import("pipeline.zig");
 
 const napi_env = ?*opaque {};
@@ -158,7 +159,7 @@ fn runInner(env: napi_env, info: napi_callback_info) !bool {
     const revert = try getOptionalBool(env, argv[0], "revert") orelse true;
     const allow_empty = try getOptionalBool(env, argv[0], "allow_empty") orelse false;
 
-    var threaded_io = std.Io.Threaded.init(allocator, .{});
+    var threaded_io = std.Io.Threaded.init(allocator, .{ .environ = taskenv.processEnviron() });
     defer threaded_io.deinit();
 
     try pipeline.run(threaded_io.io(), allocator, .{

@@ -64,6 +64,7 @@ pub fn runPendingCapture(
     cwd: []const u8,
     label: []const u8,
     prefix: []const u8,
+    environ_map: ?*const std.process.Environ.Map,
 ) !spinner.CaptureResult {
     return spinner.runCaptureWithSpinner(
         io,
@@ -72,6 +73,7 @@ pub fn runPendingCapture(
         cwd,
         label,
         prefix,
+        environ_map,
     );
 }
 

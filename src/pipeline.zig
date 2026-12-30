@@ -2,6 +2,7 @@ const std = @import("std");
 const build_options = @import("build_options");
 
 const config = @import("config.zig");
+const env = @import("env.zig");
 const status = @import("status.zig");
 const ansi = @import("ansi.zig");
 const glob = @import("glob.zig");
@@ -872,7 +873,10 @@ fn runShellCommand(
     else
         &[_][]const u8{ "sh", "-c", command };
 
-    const result = try status.runPendingCapture(io, allocator, argv, cwd, label, prefix);
+    var environ_map = try env.taskEnvironMap(allocator, cwd);
+    defer environ_map.deinit();
+
+    const result = try status.runPendingCapture(io, allocator, argv, cwd, label, prefix, &environ_map);
     return .{
         .ok = result.term == .exited and result.term.exited == 0,
         .stdout = result.stdout,
