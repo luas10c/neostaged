@@ -7,13 +7,16 @@ pub fn processEnviron() std.process.Environ {
     if (comptime builtin.os.tag == .windows) {
         return .{ .block = .global };
     } else {
-        const c_environ = std.c.environ;
+        // Dynamic libraries on macOS cannot rely on the `environ` symbol.
+        const c_environ = if (comptime builtin.os.tag.isDarwin()) _NSGetEnviron().* else std.c.environ;
         var count: usize = 0;
         while (c_environ[count] != null) : (count += 1) {}
         const slice: [:null]const ?[*:0]const u8 = @ptrCast(c_environ[0..count :null]);
         return .{ .block = .{ .slice = slice } };
     }
 }
+
+extern "c" fn _NSGetEnviron() *[*:null]?[*:0]u8;
 
 pub fn prependPathValue(
     allocator: std.mem.Allocator,
