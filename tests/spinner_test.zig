@@ -58,13 +58,18 @@ extern "c" fn dup2(old_fd: c_int, new_fd: c_int) c_int;
 extern "c" fn close(fd: c_int) c_int;
 extern "c" fn open(path: [*:0]const u8, flags: c_int, mode: c_int) c_int;
 
-fn captureSilencingStdout(argv: []const []const u8) !spinner.CaptureResult {
+fn captureSilencingStdout(
+    argv: []const []const u8,
+    environ_map: ?*const std.process.Environ.Map,
+) !spinner.CaptureResult {
     const ansi = @import("lib").ansi;
     const prev_enabled = ansi.enabled;
     ansi.enabled = true;
     defer ansi.enabled = prev_enabled;
 
-    var threaded_io = std.Io.Threaded.init(std.testing.allocator, .{});
+    var threaded_io = std.Io.Threaded.init(std.testing.allocator, .{
+        .environ = @import("lib").env.processEnviron(),
+    });
     defer threaded_io.deinit();
 
     const saved_stdout = dup(1);
@@ -84,6 +89,7 @@ fn captureSilencingStdout(argv: []const []const u8) !spinner.CaptureResult {
         ".",
         "label",
         "",
+        environ_map,
     );
 }
 
@@ -99,6 +105,7 @@ test "runCaptureWithSpinner terminates for stderr-only failing commands" {
 
     const result = try captureSilencingStdout(
         &.{ "sh", "-c", "printf 'cargo metadata error' >&2; exit 101" },
+        null,
     );
     defer result.deinit(std.testing.allocator);
 
@@ -112,6 +119,7 @@ test "runCaptureWithSpinner drains large stderr output without stalling" {
 
     const result = try captureSilencingStdout(
         &.{ "sh", "-c", "head -c 262144 /dev/zero | tr '\\0' e >&2; exit 3" },
+        null,
     );
     defer result.deinit(std.testing.allocator);
 
@@ -127,6 +135,7 @@ test "runCaptureWithSpinner captures stdout and stderr separately" {
 
     const result = try captureSilencingStdout(
         &.{ "sh", "-c", "printf out; printf err >&2" },
+        null,
     );
     defer result.deinit(std.testing.allocator);
 
@@ -140,6 +149,7 @@ test "runCaptureWithSpinner drains both pipes beyond their buffers" {
 
     const result = try captureSilencingStdout(
         &.{ "sh", "-c", "head -c 262144 /dev/zero; head -c 262144 /dev/zero >&2" },
+        null,
     );
     defer result.deinit(std.testing.allocator);
 
@@ -151,11 +161,47 @@ test "runCaptureWithSpinner drains both pipes beyond their buffers" {
 test "runCaptureWithSpinner reports termination by signal" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
 
-    const result = try captureSilencingStdout(&.{ "sh", "-c", "kill -TERM $$" });
+    const result = try captureSilencingStdout(&.{ "sh", "-c", "kill -TERM $$" }, null);
     defer result.deinit(std.testing.allocator);
 
     switch (result.term) {
         .signal => |sig| try std.testing.expectEqual(std.posix.SIG.TERM, sig),
         else => return error.UnexpectedTermination,
     }
+}
+
+test "task can invoke a fake executable found only via the prepended PATH" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+
+    var tmp_dir = std.testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root_len = try tmp_dir.dir.realPath(io, &path_buf);
+    const root = path_buf[0..root_len];
+
+    try tmp_dir.dir.createDirPath(io, "node_modules/.bin");
+
+    var file = try tmp_dir.dir.createFile(io, "node_modules/.bin/neostaged-fake-tool", .{});
+    var write_buf: [256]u8 = undefined;
+    var writer = file.writer(io, &write_buf);
+    try writer.interface.writeAll("#!/bin/sh\necho fake-tool-ok\n");
+    try writer.interface.flush();
+    if (std.c.fchmod(file.handle, 0o755) != 0) return error.ChmodFailed;
+    file.close(io);
+
+    var environ_map = try @import("lib").env.taskEnvironMap(allocator, root);
+    defer environ_map.deinit();
+
+    const result = try captureSilencingStdout(
+        &.{ "sh", "-c", "neostaged-fake-tool" },
+        &environ_map,
+    );
+    defer result.deinit(allocator);
+
+    try expectExitCode(0, result);
+    try std.testing.expectEqualStrings("fake-tool-ok\n", result.stdout);
 }
