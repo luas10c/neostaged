@@ -1,5 +1,4 @@
 import { createRequire } from 'node:module'
-import { resolve } from 'node:path'
 
 const require = createRequire(import.meta.url)
 
@@ -60,19 +59,13 @@ function getTarget(): string {
 }
 
 function loadNativeAddon(): NativeAddon {
-  const localAddonPath = resolve(import.meta.dirname, '..', 'bin', 'neostaged.node')
-  try {
-    return require(localAddonPath) as NativeAddon
-  } catch {
-    const target = getTarget()
-    const packageName = `@neostaged/neostaged-${target}`
+  const packageName = `@neostaged/neostaged-${getTarget()}`
 
-    try {
-      return require(packageName) as NativeAddon
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err)
-      throw new Error(`Failed to load native binary package (${packageName}): ${reason}`, { cause: err })
-    }
+  try {
+    return require(packageName) as NativeAddon
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err)
+    throw new Error(`Failed to load native binary package (${packageName}): ${reason}`, { cause: err })
   }
 }
 
